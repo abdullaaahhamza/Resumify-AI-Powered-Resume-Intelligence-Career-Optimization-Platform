@@ -3,7 +3,7 @@ import re
 import time
 import requests
 from config.settings import (
-    OPENROUTER_API_KEY, OPENROUTER_BASE_URL, OPENROUTER_MODEL_ID, APP_URL
+    OPENROUTER_BASE_URL, APP_URL, get_api_key, get_model_id
 )
 
 RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
@@ -13,17 +13,18 @@ def call_openrouter(system_prompt: str, user_prompt: str,
                     max_tokens: int = 2000, temperature: float = 0.1,
                     retries: int = 3) -> str:
     """Direct HTTP call to OpenRouter with retry on rate limits / transient errors."""
-    if not OPENROUTER_API_KEY:
+    api_key = get_api_key()
+    if not api_key:
         raise RuntimeError("OPENROUTER_API_KEY is not set.")
 
     headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type":  "application/json",
         "HTTP-Referer":  APP_URL,
         "X-Title":       "Resumify - Your Job Mate",
     }
     payload = {
-        "model": OPENROUTER_MODEL_ID,
+        "model": get_model_id(),
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user",   "content": user_prompt},

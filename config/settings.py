@@ -4,17 +4,56 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # ── API Configuration ────────────────────────────────────────────────────────
-OPENROUTER_API_KEY  = os.getenv("OPENROUTER_API_KEY", "").strip()
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_MODEL_NAME  = "openrouter/meta/muse-ember-1.1:free"
 
-# MODEL_NAME may be given with or without the "openrouter/" prefix,
-# e.g. "openrouter/meta/muse-ember-1.1:free" or "meta/muse-ember-1.1:free".
-MODEL_NAME = os.getenv("MODEL_NAME", "").strip() or "openrouter/meta/muse-ember-1.1:free"
 
-# Model id as the OpenRouter HTTP API expects it (no "openrouter/" prefix).
-OPENROUTER_MODEL_ID = MODEL_NAME[len("openrouter/"):] if MODEL_NAME.startswith("openrouter/") else MODEL_NAME
-# Model id as CrewAI expects it (provider prefix required).
-CREWAI_MODEL_NAME = f"openrouter/{OPENROUTER_MODEL_ID}"
+def _find_secret(node, name: str) -> str:
+    """Look for `name` at the top level of st.secrets, then inside any [section]."""
+    try:
+        if name in node:
+            return str(node[name]).strip()
+        for key in node:
+            value = node[key]
+            if hasattr(value, "keys"):
+                found = _find_secret(value, name)
+                if found:
+                    return found
+    except Exception:
+        pass
+    return ""
+
+
+def get_setting(name: str, default: str = "") -> str:
+    """
+    Read a setting at call time (not import time), so secrets added or
+    changed on Streamlit Cloud are picked up without a reboot.
+    Order: environment / .env  →  Streamlit secrets  →  default.
+    """
+    value = os.getenv(name, "").strip().strip('"').strip("'")
+    if value:
+        return value
+    try:
+        import streamlit as st
+        value = _find_secret(st.secrets, name).strip('"').strip("'")
+    except Exception:   # no secrets file, or not running under Streamlit
+        value = ""
+    return value or default
+
+
+def get_api_key() -> str:
+    return get_setting("OPENROUTER_API_KEY")
+
+
+def get_model_id() -> str:
+    """Model id for the OpenRouter HTTP API (MODEL_NAME may include "openrouter/")."""
+    name = get_setting("MODEL_NAME", DEFAULT_MODEL_NAME)
+    return name[len("openrouter/"):] if name.startswith("openrouter/") else name
+
+
+def get_crewai_model_name() -> str:
+    """Model id as CrewAI expects it (provider prefix required)."""
+    return f"openrouter/{get_model_id()}"
 
 # Public URL of the deployed app (sent to OpenRouter as HTTP-Referer; optional).
 APP_URL = os.getenv("APP_URL", "https://resumify.app")
