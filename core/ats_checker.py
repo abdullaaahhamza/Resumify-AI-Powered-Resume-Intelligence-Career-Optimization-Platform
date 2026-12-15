@@ -1,5 +1,5 @@
 import re
-from config.settings import ATS_WEIGHTS, SECTION_KEYWORDS
+from config.settings import ATS_WEIGHTS
 
 
 class ATSChecker:
@@ -47,7 +47,7 @@ class ATSChecker:
         if not re.search(r'[\w\.-]+@[\w\.-]+\.\w+', text):
             issues.append("❌ Email address not detected")
             ded += 6
-        if not re.search(r'(\+?\d[\d\s\-\(\)]{7,15}\d)', text):
+        if not self._has_phone(text):
             issues.append("❌ Phone number not detected or poorly formatted")
             ded += 5
         if not re.search(r'linkedin\.com', text, re.IGNORECASE):
@@ -56,14 +56,28 @@ class ATSChecker:
 
         return max(0, pts - ded), issues
 
+    @staticmethod
+    def _has_phone(text: str) -> bool:
+        # Candidate runs of digits/separators; a real phone number has 10–15 digits.
+        # (Counting digits avoids mistaking date ranges like "2019 - 2023" for phones.)
+        for m in re.finditer(r'\+?\(?\d[\d\s\-\.\(\)]{8,20}\d', text):
+            digits = re.sub(r'\D', '', m.group(0))
+            if 10 <= len(digits) <= 15 and not re.fullmatch(r'(19|20)\d{2}(19|20)\d{2}', digits[:8]):
+                return True
+        return False
+
     def _check_sections(self, sections):
         pts      = ATS_WEIGHTS["section_headers"]
         issues   = []
         ded      = 0
-        required = ["experience", "education", "skills"]
+        required = {
+            "experience": ["experience", "employment", "work history"],
+            "education":  ["education", "academic", "qualifications"],
+            "skills":     ["skills", "competencies"],
+        }
 
-        for req in required:
-            found = any(req in s.lower() for s in sections)
+        for req, aliases in required.items():
+            found = any(a in s.lower() for s in sections for a in aliases)
             if not found:
                 issues.append(f"❌ Standard section missing: '{req.title()}'")
                 ded += 6

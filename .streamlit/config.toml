@@ -1,0 +1,9 @@
+[server]
+headless = true
+maxUploadSize = 5          # MB, matches MAX_UPLOAD_MB in config/settings.py
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "dark"              # the custom CSS is designed for a dark background

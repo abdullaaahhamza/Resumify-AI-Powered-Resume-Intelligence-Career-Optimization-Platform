@@ -29,6 +29,8 @@ def format_skill_badge(skill: str, status: str = "found") -> str:
 def clean_markdown(text: str) -> str:
     """Lightly clean agent output for display."""
     text = re.sub(r'\n{3,}', '\n\n', text)
+    # Demote headings so agent sections don't render as page-sized titles
+    text = re.sub(r'^#{1,3}\s', '#### ', text, flags=re.MULTILINE)
     return text.strip()
 
 

@@ -2,7 +2,7 @@
 
 > **AI-powered resume analysis, ATS scoring, skill gap detection, and personalized career roadmaps.**
 
-![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.10--3.13-3776AB?style=for-the-badge&logo=python&logoColor=white)
 ![Streamlit](https://img.shields.io/badge/Streamlit-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white)
 ![CrewAI](https://img.shields.io/badge/CrewAI-Multi--Agent-6C3EFF?style=for-the-badge)
 ![OpenRouter](https://img.shields.io/badge/OpenRouter-LLM-00C2FF?style=for-the-badge)
@@ -103,7 +103,7 @@ Resumify uses **CrewAI** to orchestrate 4 specialized AI agents that run sequent
 | **Similarity** | Cosine similarity via `scikit-learn` |
 | **PDF Parsing** | `pdfplumber` |
 | **DOCX Parsing** | `python-docx` |
-| **Web Search** | `duckduckgo-search` (no API key required) |
+| **Web Search** | `ddgs` metasearch (no API key required) |
 | **HTTP Client** | `requests` (direct OpenRouter calls for reliability) |
 
 ---
@@ -112,7 +112,7 @@ Resumify uses **CrewAI** to orchestrate 4 specialized AI agents that run sequent
 
 ### Prerequisites
 
-- Python 3.10 or 3.11 — [python.org](https://python.org/downloads)
+- Python 3.10 – 3.13 (CrewAI does not support 3.14 yet) — [python.org](https://python.org/downloads)
 - VS Code — [code.visualstudio.com](https://code.visualstudio.com)
 - OpenRouter API Key — [openrouter.ai](https://openrouter.ai) *(free tier available)*
 
@@ -139,12 +139,14 @@ pip install -r requirements.txt
 
 ### Step 4 — Configure API Keys
 
-Create a `.env` file in the root directory:
+Copy `.env.example` to `.env` and fill it in:
 
 ```env
 OPENROUTER_API_KEY=your_openrouter_api_key_here
-MODEL_NAME=openrouter/meta-llama/llama-3.3-70b-instruct:free
+MODEL_NAME=openrouter/meta/muse-ember-1.1:free
 ```
+
+`MODEL_NAME` may be written with or without the `openrouter/` prefix.
 
 ### Step 5 — Run the App
 
@@ -167,7 +169,7 @@ Visit [openrouter.ai/models](https://openrouter.ai/models) and filter by **Free*
 | `openrouter/free` | Free | ⭐⭐⭐ | Auto-selects — most reliable uptime |
 | `google/gemini-flash-1.5` | Paid (cheap) | ⭐⭐⭐⭐⭐ | Best quality, ~$0.001 per analysis |
 
-> **Note:** Free model availability changes frequently. If you see a `404` error, switch to `openrouter/openrouter/free` which auto-routes to whatever is available.
+> **Note:** Free model availability changes frequently — check [openrouter.ai/models](https://openrouter.ai/models) for current ids. If you see a `404` error, switch to `openrouter/free`, which auto-routes to whatever is available.
 
 ---
 
@@ -233,7 +235,9 @@ After analysis, Resumify shows results across 6 tabs:
 
 | Error | Fix |
 |---|---|
-| `404 No endpoints found` | The model was deprecated. Change `MODEL_NAME` in `.env` to `openrouter/openrouter/free` |
+| `404 No endpoints found` | The model was deprecated. Change `MODEL_NAME` in `.env` to `openrouter/free` |
+| `ImportError: cannot import name 'ChatCompletionMessageFunctionToolCall'` | `openai` is too old for CrewAI: `pip install -U "openai>=1.99"` |
+| `429` / rate-limit errors | Free models are rate-limited; the app retries automatically, otherwise wait a minute or add credits |
 | `ModuleNotFoundError` | Run `pip install -r requirements.txt` with the venv activated |
 | Skills showing as 0 | Check your OpenRouter API key is valid; add credits if on free tier rate limit |
 | Agents cut off mid-response | Switch to a higher-quality model like `google/gemini-flash-1.5` |
@@ -244,34 +248,40 @@ After analysis, Resumify shows results across 6 tabs:
 
 ## 📦 requirements.txt
 
-```
-streamlit>=1.32.0
-crewai>=0.80.0
-crewai-tools>=0.20.0
-pdfplumber>=0.11.0
-python-docx>=1.1.0
-sentence-transformers>=3.0.0
-scikit-learn>=1.5.0
-python-dotenv>=1.0.0
-openai>=1.30.0
-torch>=2.2.0
-numpy>=1.26.0
-pandas>=2.2.0
-requests>=2.31.0
-duckduckgo-search>=6.1.0
-```
+See [`requirements.txt`](requirements.txt). Key pins: `crewai>=1.14,<2`, `openai>=1.99` (needed by CrewAI 1.14), `ddgs` (successor to `duckduckgo-search`).
 
 ---
 
-## 📁 .env Template
+## ☁️ Deployment
 
-```env
-# Required
-OPENROUTER_API_KEY=your_openrouter_api_key_here
+Resumify is a single **Streamlit** process. It needs ~1.5 GB RAM (PyTorch + the embedding model) and outbound internet access (OpenRouter, Hugging Face for the model download, search engines). It stores nothing: uploaded resumes go to a temp file that is deleted after each analysis.
 
-# Model — change this if you get a 404 error
-MODEL_NAME=openrouter/meta-llama/llama-3.3-70b-instruct:free
+**Secrets to configure on any platform:** `OPENROUTER_API_KEY` (required), `MODEL_NAME` (optional), `APP_URL` (optional). Never commit `.env` — it is in `.gitignore`.
+
+### Option A — Streamlit Community Cloud (free, easiest)
+
+1. Push the project to a GitHub repository (`.gitignore` already excludes `.env`, `venv/`, `uploads/`).
+2. On [share.streamlit.io](https://share.streamlit.io) → **Create app** → pick the repo, branch, and `app.py`.
+3. **Advanced settings** → Python **3.12**, and paste your secrets in TOML:
+   ```toml
+   OPENROUTER_API_KEY = "sk-or-..."
+   MODEL_NAME = "openrouter/meta/muse-ember-1.1:free"
+   ```
+   Root-level secrets are exposed as environment variables, so no code changes are needed.
+4. Deploy. The first build takes ~10 minutes (PyTorch).
+
+### Option B — Docker (Hugging Face Spaces, Render, Railway, Fly.io, any VM)
+
+The included `Dockerfile` uses CPU-only PyTorch and pre-downloads the embedding model.
+
+```bash
+docker build -t resumify .
+docker run -p 8501:8501 --env-file .env resumify
+# open http://localhost:8501
 ```
+
+- **Hugging Face Spaces:** create a *Docker* Space, push this repo, add `OPENROUTER_API_KEY` under *Settings → Secrets*, and add `app_port: 8501` to the Space's README front-matter.
+- **Render / Railway / Fly.io:** deploy from the repo as a Docker service; set the env vars in the dashboard. The container honours the platform's `$PORT`. Choose an instance with at least 2 GB RAM.
 
 ---
 

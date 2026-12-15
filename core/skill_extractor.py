@@ -1,7 +1,6 @@
 import json
 import re
-import requests
-from config.settings import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, MODEL_NAME
+from core.llm_client import call_openrouter, parse_json_object, as_str_list
 
 
 class SkillExtractor:
@@ -10,44 +9,9 @@ class SkillExtractor:
     LLM inference via direct HTTP — NO hardcoded skill lists whatsoever.
     """
 
-    def __init__(self):
-        # Strip the leading "openrouter/" prefix for the actual API call
-        raw = MODEL_NAME
-        if raw.startswith("openrouter/"):
-            raw = raw[len("openrouter/"):]
-        self.model = raw
-        self.api_key = OPENROUTER_API_KEY
-        self.base_url = OPENROUTER_BASE_URL
-
-    def _call_llm(self, system_prompt: str, user_prompt: str, max_tokens: int = 2000) -> str:
+    def _call_llm(self, system_prompt: str, user_prompt: str, max_tokens: int = 4000) -> str:
         """Direct HTTP call to OpenRouter — avoids all SDK model-name issues."""
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://resumify.app",
-            "X-Title": "Resumify - Your Job Mate"
-        }
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user",   "content": user_prompt}
-            ],
-            "max_tokens": max_tokens,
-            "temperature": 0.1
-        }
-        resp = requests.post(
-            f"{self.base_url}/chat/completions",
-            headers=headers,
-            json=payload,
-            timeout=60
-        )
-        if resp.status_code != 200:
-            raise RuntimeError(
-                f"OpenRouter API error {resp.status_code}: {resp.text[:300]}"
-            )
-        data = resp.json()
-        return data["choices"][0]["message"]["content"].strip()
+        return call_openrouter(system_prompt, user_prompt, max_tokens=max_tokens, temperature=0.1)
 
     def extract_from_jd(self, jd_text: str) -> dict:
         """
@@ -93,32 +57,16 @@ Respond with ONLY this JSON structure (no markdown, no code fences, no extra tex
 }}"""
 
         try:
-            raw = self._call_llm(system_prompt, user_prompt, max_tokens=2000)
-
-            # Aggressively clean the response
-            # Remove markdown code fences if present
-            raw = re.sub(r'^```json\s*', '', raw, flags=re.MULTILINE)
-            raw = re.sub(r'^```\s*',     '', raw, flags=re.MULTILINE)
-            raw = re.sub(r'\s*```$',     '', raw, flags=re.MULTILINE)
-            raw = raw.strip()
-
-            # If the model wrapped it in extra text, try to extract just the JSON object
-            if not raw.startswith('{'):
-                match = re.search(r'\{.*\}', raw, re.DOTALL)
-                if match:
-                    raw = match.group(0)
-
-            extracted = json.loads(raw)
-
-            # Validate — ensure all expected keys exist
-            extracted = self._validate_and_fill(extracted)
-            return extracted
-
-        except json.JSONDecodeError as e:
-            # Last resort: try to manually extract skills using regex
-            return self._regex_fallback(jd_text)
+            raw = self._call_llm(system_prompt, user_prompt)
         except Exception as e:
-            raise RuntimeError(f"Skill extraction failed: {e}")
+            raise RuntimeError(f"Skill extraction failed: {e}") from e
+
+        try:
+            extracted = parse_json_object(raw)
+        except (json.JSONDecodeError, ValueError):
+            # Last resort: extract skill-like tokens with regex
+            return self._regex_fallback(jd_text)
+        return self._validate_and_fill(extracted)
 
     def _validate_and_fill(self, data: dict) -> dict:
         """Ensure all expected keys exist and are lists where needed."""
@@ -130,8 +78,7 @@ Respond with ONLY this JSON structure (no markdown, no code fences, no extra tex
             if key in ["must_have_skills", "good_to_have_skills",
                        "tools_and_technologies", "soft_skills",
                        "domain_knowledge", "key_responsibilities"]:
-                if not isinstance(data[key], list):
-                    data[key] = []
+                data[key] = as_str_list(data[key])
         # Ensure strings
         for key in ["job_title", "experience_required", "education_required"]:
             if not isinstance(data.get(key), str) or not data[key]:
@@ -208,7 +155,7 @@ Respond with ONLY this JSON structure (no markdown, no code fences, no extra tex
         ]
         seen, result = set(), []
         for bucket in buckets:
-            for skill in extracted.get(bucket, []):
+            for skill in as_str_list(extracted.get(bucket, [])):
                 key = skill.lower().strip()
                 if key and key not in seen:
                     seen.add(key)

@@ -1,8 +1,8 @@
 import pdfplumber
 import docx
 import os
+import tempfile
 from pathlib import Path
-from config.settings import UPLOAD_DIR
 
 
 class ResumeParser:
@@ -14,7 +14,7 @@ class ResumeParser:
 
         if ext == ".pdf":
             return self._parse_pdf(file_path)
-        elif ext in [".docx", ".doc"]:
+        elif ext == ".docx":   # legacy .doc is not supported by python-docx
             return self._parse_docx(file_path)
         else:
             raise ValueError(f"Unsupported format: {ext}. Please upload PDF or DOCX.")
@@ -59,14 +59,18 @@ class ResumeParser:
         return {
             "raw_text":    raw_text.strip(),
             "pages":       paragraphs,
-            "metadata":    {"total_pages": len(doc.paragraphs)},
+            "metadata":    {"total_paragraphs": len(paragraphs)},
             "format":      "DOCX"
         }
 
     # ── Streamlit File Saver ─────────────────────────────────────────────────
-    def save_uploaded_file(self, uploaded_file, save_dir: str = UPLOAD_DIR) -> str:
-        os.makedirs(save_dir, exist_ok=True)
-        file_path = os.path.join(save_dir, uploaded_file.name)
-        with open(file_path, "wb") as f:
+    def save_uploaded_file(self, uploaded_file) -> str:
+        """
+        Write the upload to a private temp file (unique per request, so
+        concurrent users never overwrite each other). Caller deletes it.
+        """
+        suffix = Path(uploaded_file.name).suffix.lower()
+        fd, file_path = tempfile.mkstemp(prefix="resumify_", suffix=suffix)
+        with os.fdopen(fd, "wb") as f:
             f.write(uploaded_file.getbuffer())
         return file_path

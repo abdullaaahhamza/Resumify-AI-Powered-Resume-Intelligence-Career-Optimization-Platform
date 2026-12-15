@@ -1,6 +1,9 @@
 import streamlit as st
 import os
 import time
+from html import escape
+from config.settings       import (OPENROUTER_API_KEY, ATS_WEIGHTS,
+                                   SEMANTIC_THRESHOLD, MAX_UPLOAD_MB)
 from core.parser           import ResumeParser
 from core.preprocessor     import TextPreprocessor
 from core.ats_checker      import ATSChecker
@@ -8,7 +11,7 @@ from core.skill_extractor  import SkillExtractor
 from core.semantic_matcher import SemanticMatcher
 from core.gap_analyzer     import GapAnalyzer
 from agents.crew_manager   import ResumifyCrewManager
-from utils.helpers         import score_color, format_skill_badge, clean_markdown
+from utils.helpers         import score_color, clean_markdown
 
 # ── Page Config ─────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -285,7 +288,7 @@ with st.sidebar:
     threshold = st.slider(
         "Semantic Match Threshold",
         min_value=0.30, max_value=0.70,
-        value=0.42, step=0.02,
+        value=SEMANTIC_THRESHOLD, step=0.02,
         help="Lower = more lenient matching. Higher = stricter."
     )
 
@@ -339,7 +342,7 @@ st.markdown("<br>", unsafe_allow_html=True)
 # ── Analyze Button ────────────────────────────────────────────────────────────
 _, btn_col, _ = st.columns([1, 2, 1])
 with btn_col:
-    analyze_btn = st.button("🔍 Analyze My Resume", use_container_width=True)
+    analyze_btn = st.button("🔍 Analyze My Resume", width="stretch")
 
 st.markdown("---")
 
@@ -354,17 +357,20 @@ if analyze_btn:
     if not jd_text_input.strip():
         st.error("⚠️ Please paste a job description.")
         st.stop()
-    if not os.getenv("OPENROUTER_API_KEY"):
-        st.error("⚠️ OPENROUTER_API_KEY not found in .env file.")
+    if not OPENROUTER_API_KEY:
+        st.error("⚠️ OPENROUTER_API_KEY is not set. Add it to your .env file "
+                 "(local) or to the app's secrets (deployment).")
+        st.stop()
+    if resume_file.size > MAX_UPLOAD_MB * 1024 * 1024:
+        st.error(f"⚠️ Resume file is too large (max {MAX_UPLOAD_MB} MB).")
         st.stop()
 
-    # ── Override threshold from sidebar ──────────────────────────────────────
-    import config.settings as cfg
-    cfg.SEMANTIC_THRESHOLD = threshold
+    st.session_state.pop("results", None)
 
     # ── Pipeline ──────────────────────────────────────────────────────────────
     overall_progress = st.progress(0, text="Starting analysis…")
     status_text      = st.empty()
+    file_path        = None
 
     try:
         # STAGE 1 — Parse
@@ -416,7 +422,8 @@ if analyze_btn:
 
         status_text.markdown("**Stage 4/6 — 🔍 Running semantic skill matching…**")
         matcher         = SemanticMatcher()
-        semantic_result = matcher.match(resume_proc["normalized_text"], jd_skills)
+        semantic_result = matcher.match(resume_proc["normalized_text"], jd_skills,
+                                        threshold=threshold)
         doc_similarity  = matcher.overall_similarity(
             resume_proc["normalized_text"], jd_proc["full_text"]
         )
@@ -454,66 +461,174 @@ if analyze_btn:
         overall_progress.empty()
 
         st.success("🎉 Analysis complete! Scroll down to see your results.")
+        st.session_state["results"] = {
+            "jd_extracted":    jd_extracted,
+            "jd_skills":       jd_skills,
+            "ats_result":      ats_result,
+            "semantic_result": semantic_result,
+            "doc_similarity":  doc_similarity,
+            "gap_analysis":    gap_analysis,
+            "agent_outputs":   agent_outputs,
+        }
 
-        # ══════════════════════════════════════════════════════════════════════
-        # ── RESULTS ──────────────────────────────────────────────────────────
-        # ══════════════════════════════════════════════════════════════════════
+    except Exception as e:
+        overall_progress.empty()
+        status_text.empty()
+        st.error(f"❌ Analysis failed: {str(e)}")
+        st.exception(e)
 
-        # ── Score Dashboard ───────────────────────────────────────────────────
+    finally:
+        # Never keep users' resumes on the server
+        if file_path and os.path.exists(file_path):
+            os.remove(file_path)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# ── RESULTS (kept in session_state so they survive reruns, e.g. Download) ────
+# ══════════════════════════════════════════════════════════════════════════════
+results = st.session_state.get("results")
+
+if results:
+    jd_extracted    = results["jd_extracted"]
+    jd_skills       = results["jd_skills"]
+    ats_result      = results["ats_result"]
+    semantic_result = results["semantic_result"]
+    doc_similarity  = results["doc_similarity"]
+    gap_analysis    = results["gap_analysis"]
+    agent_outputs   = results["agent_outputs"]
+
+    # ── Score Dashboard ───────────────────────────────────────────────────
+    st.markdown("""
+    <div class="section-header">
+      <h2>📊 Score Dashboard</h2>
+    </div>
+    """, unsafe_allow_html=True)
+
+    ats_score   = ats_result["total_score"]
+    match_score = semantic_result["overall_score"]
+    doc_sim     = doc_similarity
+
+    c1, c2, c3, c4 = st.columns(4)
+
+    for col, label, value, suffix, note in [
+        (c1, "ATS Score",       ats_score,   "/100",  ats_result["grade"]),
+        (c2, "Skill Match",     match_score, "%",     f"{semantic_result['matched_count']}/{semantic_result['total_jd_skills']} skills"),
+        (c3, "Doc Similarity",  doc_sim,     "%",     "Resume ↔ JD"),
+        (c4, "Missing Skills",  len(semantic_result["missing_skills"]), "", "to close the gap"),
+    ]:
+        color = score_color(float(value)) if label != "Missing Skills" else "#FF8800"
+        with col:
+            st.markdown(f"""
+            <div class="score-card">
+              <p class="score-number" style="color:{color};">{value}{suffix}</p>
+              <p class="score-label">{label}</p>
+              <p style="color:#64748b;font-size:.78rem;margin:4px 0 0;">{note}</p>
+            </div>
+            """, unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # ── ATS Breakdown Bar Chart ───────────────────────────────────────────
+    with st.expander("📈 ATS Score Breakdown", expanded=True):
+        breakdown = ats_result["breakdown"]
+        labels = {
+            "contact_info": "Contact Info",     "section_headers": "Section Headers",
+            "bullet_points": "Bullet Points",   "file_format": "File Format",
+            "length": "Resume Length",           "no_tables": "No Tables",
+            "keywords": "Keyword Density",       "dates_format": "Date Formatting"
+        }
+        for key, pts in breakdown.items():
+            max_v = ATS_WEIGHTS.get(key, 10)
+            pct   = (pts / max_v) * 100 if max_v else 0
+            color = score_color(pct)
+            st.markdown(f"""
+            <div style="margin:8px 0;">
+              <div style="display:flex;justify-content:space-between;
+                          font-size:.85rem;color:#94a3b8;margin-bottom:4px;">
+                <span>{labels.get(key, key)}</span>
+                <span style="color:{color};font-weight:700;">{pts}/{max_v}</span>
+              </div>
+              <div class="progress-bar-bg">
+                <div class="progress-bar-fill"
+                     style="width:{pct}%;background:{color};"></div>
+              </div>
+            </div>
+            """, unsafe_allow_html=True)
+
+        if ats_result["issues"]:
+            st.markdown("**🔍 Issues Detected:**")
+            for issue in ats_result["issues"]:
+                st.markdown(f"- {issue}")
+
+    # ── Tabs for Results ──────────────────────────────────────────────────
+    tabs = st.tabs([
+        "🎯 Skill Match",
+        "🔥 Skill Gaps",
+        "🕵️ Resume Analysis",
+        "📋 ATS Improvements",
+        "🗺️ Learning Roadmap",
+        "🌐 Resources"
+    ])
+
+    # ── Tab 1: Skill Match ─────────────────────────────────────────────
+    with tabs[0]:
         st.markdown("""
         <div class="section-header">
-          <h2>📊 Score Dashboard</h2>
+          <h2>🎯 Semantic Skill Matching Results</h2>
         </div>
         """, unsafe_allow_html=True)
 
-        ats_score   = ats_result["total_score"]
-        match_score = semantic_result["overall_score"]
-        doc_sim     = doc_similarity
+        job_title_display = jd_extracted.get("job_title", "Target Role")
+        st.markdown(f"""
+        <div class="info-box">
+          🎯 <strong>Target Role:</strong> {escape(job_title_display)} &nbsp;|&nbsp;
+          📊 Skills matched: <strong>{semantic_result['matched_count']}</strong> of
+          <strong>{semantic_result['total_jd_skills']}</strong> JD skills found in your resume
+        </div>
+        """, unsafe_allow_html=True)
 
-        c1, c2, c3, c4 = st.columns(4)
+        fcol, mcol = st.columns(2)
 
-        for col, label, value, suffix, note in [
-            (c1, "ATS Score",       ats_score,   "/100",  ats_result["grade"]),
-            (c2, "Skill Match",     match_score, "%",     f"{semantic_result['matched_count']}/{semantic_result['total_jd_skills']} skills"),
-            (c3, "Doc Similarity",  doc_sim,     "%",     "Resume ↔ JD"),
-            (c4, "Missing Skills",  len(semantic_result["missing_skills"]), "", "to close the gap"),
-        ]:
-            color = score_color(float(value)) if label != "Missing Skills" else "#FF8800"
-            with col:
-                st.markdown(f"""
-                <div class="score-card">
-                  <p class="score-number" style="color:{color};">{value}{suffix}</p>
-                  <p class="score-label">{label}</p>
-                  <p style="color:#64748b;font-size:.78rem;margin:4px 0 0;">{note}</p>
-                </div>
-                """, unsafe_allow_html=True)
+        with fcol:
+            st.markdown(f"#### ✅ Found in Resume ({len(semantic_result['found_skills'])})")
+            if semantic_result["found_skills"]:
+                pills = "".join(
+                    f'<span class="skill-pill-found">{escape(s)}</span>'
+                    for s in semantic_result["found_skills"]
+                )
+                st.markdown(pills, unsafe_allow_html=True)
+            else:
+                st.info("No matching skills detected.")
 
-        st.markdown("<br>", unsafe_allow_html=True)
+        with mcol:
+            st.markdown(f"#### ❌ Missing from Resume ({len(semantic_result['missing_skills'])})")
+            if semantic_result["missing_skills"]:
+                pills = "".join(
+                    f'<span class="skill-pill-missing">{escape(s)}</span>'
+                    for s in semantic_result["missing_skills"]
+                )
+                st.markdown(pills, unsafe_allow_html=True)
+            else:
+                st.success("🎉 All detected skills are present in your resume!")
 
-        # ── ATS Breakdown Bar Chart ───────────────────────────────────────────
-        with st.expander("📈 ATS Score Breakdown", expanded=True):
-            breakdown = ats_result["breakdown"]
-            max_pts   = ATS_WEIGHTS = {
-                "contact_info": 15, "section_headers": 20, "bullet_points": 15,
-                "file_format": 10,  "length": 10,           "no_tables": 10,
-                "keywords": 10,     "dates_format": 10
+        # Show similarity scores for top missing skills
+        if semantic_result["missing_skills"] and semantic_result["skill_scores"]:
+            st.markdown("#### 🔢 Similarity Scores for Missing Skills")
+            missing_scores = {
+                k: v for k, v in semantic_result["skill_scores"].items()
+                if k in semantic_result["missing_skills"]
             }
-            labels = {
-                "contact_info": "Contact Info",     "section_headers": "Section Headers",
-                "bullet_points": "Bullet Points",   "file_format": "File Format",
-                "length": "Resume Length",           "no_tables": "No Tables",
-                "keywords": "Keyword Density",       "dates_format": "Date Formatting"
-            }
-            for key, pts in breakdown.items():
-                max_v = ATS_WEIGHTS.get(key, 10)
-                pct   = (pts / max_v) * 100
+            sorted_scores = sorted(missing_scores.items(),
+                                   key=lambda x: x[1], reverse=True)[:12]
+            for skill, sim in sorted_scores:
+                pct   = sim * 100
                 color = score_color(pct)
                 st.markdown(f"""
-                <div style="margin:8px 0;">
+                <div style="margin:6px 0;">
                   <div style="display:flex;justify-content:space-between;
-                              font-size:.85rem;color:#94a3b8;margin-bottom:4px;">
-                    <span>{labels.get(key, key)}</span>
-                    <span style="color:{color};font-weight:700;">{pts}/{max_v}</span>
+                              font-size:.83rem;color:#94a3b8;margin-bottom:3px;">
+                    <span>{escape(skill)}</span>
+                    <span style="color:{color};font-weight:700;">{pct:.1f}%</span>
                   </div>
                   <div class="progress-bar-bg">
                     <div class="progress-bar-fill"
@@ -522,251 +637,88 @@ if analyze_btn:
                 </div>
                 """, unsafe_allow_html=True)
 
-            if ats_result["issues"]:
-                st.markdown("**🔍 Issues Detected:**")
-                for issue in ats_result["issues"]:
-                    st.markdown(f"- {issue}")
-
-        # ── Tabs for Results ──────────────────────────────────────────────────
-        tabs = st.tabs([
-            "🎯 Skill Match",
-            "🔥 Skill Gaps",
-            "🕵️ Resume Analysis",
-            "📋 ATS Improvements",
-            "🗺️ Learning Roadmap",
-            "🌐 Resources"
-        ])
-
-        # ── Tab 1: Skill Match ─────────────────────────────────────────────
-        with tabs[0]:
-            st.markdown("""
-            <div class="section-header">
-              <h2>🎯 Semantic Skill Matching Results</h2>
-            </div>
-            """, unsafe_allow_html=True)
-
-            job_title_display = jd_extracted.get("job_title", "Target Role")
-            st.markdown(f"""
-            <div class="info-box">
-              🎯 <strong>Target Role:</strong> {job_title_display} &nbsp;|&nbsp;
-              📊 Skills matched: <strong>{semantic_result['matched_count']}</strong> of
-              <strong>{semantic_result['total_jd_skills']}</strong> JD skills found in your resume
-            </div>
-            """, unsafe_allow_html=True)
-
-            fcol, mcol = st.columns(2)
-
-            with fcol:
-                st.markdown(f"#### ✅ Found in Resume ({len(semantic_result['found_skills'])})")
-                if semantic_result["found_skills"]:
-                    pills = "".join(
-                        f'<span class="skill-pill-found">{s}</span>'
-                        for s in semantic_result["found_skills"]
-                    )
-                    st.markdown(pills, unsafe_allow_html=True)
-                else:
-                    st.info("No matching skills detected.")
-
-            with mcol:
-                st.markdown(f"#### ❌ Missing from Resume ({len(semantic_result['missing_skills'])})")
-                if semantic_result["missing_skills"]:
-                    pills = "".join(
-                        f'<span class="skill-pill-missing">{s}</span>'
-                        for s in semantic_result["missing_skills"]
-                    )
-                    st.markdown(pills, unsafe_allow_html=True)
-                else:
-                    st.success("🎉 All detected skills are present in your resume!")
-
-            # Show similarity scores for top missing skills
-            if semantic_result["missing_skills"] and semantic_result["skill_scores"]:
-                st.markdown("#### 🔢 Similarity Scores for Missing Skills")
-                missing_scores = {
-                    k: v for k, v in semantic_result["skill_scores"].items()
-                    if k in semantic_result["missing_skills"]
-                }
-                sorted_scores = sorted(missing_scores.items(),
-                                       key=lambda x: x[1], reverse=True)[:12]
-                for skill, sim in sorted_scores:
-                    pct   = sim * 100
-                    color = score_color(pct)
-                    st.markdown(f"""
-                    <div style="margin:6px 0;">
-                      <div style="display:flex;justify-content:space-between;
-                                  font-size:.83rem;color:#94a3b8;margin-bottom:3px;">
-                        <span>{skill}</span>
-                        <span style="color:{color};font-weight:700;">{pct:.1f}%</span>
-                      </div>
-                      <div class="progress-bar-bg">
-                        <div class="progress-bar-fill"
-                             style="width:{pct}%;background:{color};"></div>
-                      </div>
-                    </div>
-                    """, unsafe_allow_html=True)
-
-        # ── Tab 2: Skill Gaps ─────────────────────────────────────────────
-        with tabs[1]:
-            st.markdown("""
-            <div class="section-header">
-              <h2>🔥 Skill Gap Analysis & Priority Ranking</h2>
-            </div>
-            """, unsafe_allow_html=True)
-
-            if gap_analysis.get("summary"):
-                st.markdown(f"""
-                <div class="info-box">📝 {gap_analysis['summary']}</div>
-                """, unsafe_allow_html=True)
-
-            g1, g2, g3 = st.columns(3)
-
-            with g1:
-                must = gap_analysis.get("must_have", [])
-                st.markdown(f"""
-                <div style="background:rgba(239,68,68,.1);border:1px solid #991b1b;
-                            border-radius:14px;padding:18px;">
-                  <div style="color:#fca5a5;font-weight:700;font-size:1rem;
-                              margin-bottom:12px;">🔴 MUST HAVE ({len(must)})</div>
-                  <div style="color:#6b7280;font-size:.78rem;margin-bottom:10px;">
-                    Critical — rejection risk without these
-                  </div>
-                """, unsafe_allow_html=True)
-                for s in must:
-                    st.markdown(f'<span class="skill-pill-must">{s}</span>',
-                                unsafe_allow_html=True)
-                st.markdown("</div>", unsafe_allow_html=True)
-
-            with g2:
-                good = gap_analysis.get("good_to_have", [])
-                st.markdown(f"""
-                <div style="background:rgba(251,191,36,.08);border:1px solid #92400e;
-                            border-radius:14px;padding:18px;">
-                  <div style="color:#fde68a;font-weight:700;font-size:1rem;
-                              margin-bottom:12px;">🟡 GOOD TO HAVE ({len(good)})</div>
-                  <div style="color:#6b7280;font-size:.78rem;margin-bottom:10px;">
-                    Competitive advantage — learn after must-haves
-                  </div>
-                """, unsafe_allow_html=True)
-                for s in good:
-                    st.markdown(f'<span class="skill-pill-good">{s}</span>',
-                                unsafe_allow_html=True)
-                st.markdown("</div>", unsafe_allow_html=True)
-
-            with g3:
-                bonus = gap_analysis.get("bonus", [])
-                st.markdown(f"""
-                <div style="background:rgba(56,189,248,.08);border:1px solid #0c4a6e;
-                            border-radius:14px;padding:18px;">
-                  <div style="color:#7dd3fc;font-weight:700;font-size:1rem;
-                              margin-bottom:12px;">🔵 BONUS ({len(bonus)})</div>
-                  <div style="color:#6b7280;font-size:.78rem;margin-bottom:10px;">
-                    Differentiators — learn when ready
-                  </div>
-                """, unsafe_allow_html=True)
-                for s in bonus:
-                    st.markdown(f'<span class="skill-pill-bonus">{s}</span>',
-                                unsafe_allow_html=True)
-                st.markdown("</div>", unsafe_allow_html=True)
-
-            # JD Metadata
-            st.markdown("---")
-            st.markdown("#### 📋 Job Description Insights")
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Experience Required",
-                      jd_extracted.get("experience_required", "N/A"))
-            m2.metric("Education Required",
-                      jd_extracted.get("education_required", "N/A"))
-            m3.metric("Total JD Skills Found",
-                      str(len(jd_skills)))
-
-        # ── Tab 3: Resume Analysis (Agent Output) ─────────────────────────
-        with tabs[2]:
-            st.markdown("""
-            <div class="section-header">
-              <h2>🕵️ Resume Analyzer Agent Report</h2>
-            </div>
-            """, unsafe_allow_html=True)
-            content = agent_outputs.get("resume_analysis", "")
-            if content:
-                st.markdown(f"""
-                <div class="agent-card">
-                  <div class="agent-title">
-                    🤖 <span style="color:#a78bfa;">Resume Analyzer Agent</span>
-                  </div>
-                  {clean_markdown(content).replace(chr(10), '<br>')}
-                </div>
-                """, unsafe_allow_html=True)
-            else:
-                st.info("Agent output not available.")
-
-        # ── Tab 4: ATS Improvements (Agent Output) ─────────────────────────
-        with tabs[3]:
-            st.markdown("""
-            <div class="section-header">
-              <h2>📋 ATS Improvement Checklist</h2>
-            </div>
-            """, unsafe_allow_html=True)
-            content = agent_outputs.get("ats_improvements", "")
-            if content:
-                st.markdown(f"""
-                <div class="agent-card">
-                  <div class="agent-title">
-                    ⚡ <span style="color:#60a5fa;">ATS Optimization Agent</span>
-                  </div>
-                  {clean_markdown(content).replace(chr(10), '<br>')}
-                </div>
-                """, unsafe_allow_html=True)
-            else:
-                st.info("Agent output not available.")
-
-        # ── Tab 5: Learning Roadmap (Agent Output) ─────────────────────────
-        with tabs[4]:
-            st.markdown("""
-            <div class="section-header">
-              <h2>🗺️ Personalized Learning Roadmap</h2>
-            </div>
-            """, unsafe_allow_html=True)
-            content = agent_outputs.get("learning_roadmap", "")
-            if content:
-                st.markdown(f"""
-                <div class="agent-card">
-                  <div class="agent-title">
-                    🧭 <span style="color:#34d399;">Career Assistant Agent</span>
-                  </div>
-                  {clean_markdown(content).replace(chr(10), '<br>')}
-                </div>
-                """, unsafe_allow_html=True)
-            else:
-                st.info("Agent output not available.")
-
-        # ── Tab 6: Web Resources (Agent Output) ───────────────────────────
-        with tabs[5]:
-            st.markdown("""
-            <div class="section-header">
-              <h2>🌐 Learning Resources from the Web</h2>
-            </div>
-            """, unsafe_allow_html=True)
-            content = agent_outputs.get("resources", "")
-            if content:
-                st.markdown(f"""
-                <div class="agent-card">
-                  <div class="agent-title">
-                    🔍 <span style="color:#f59e0b;">Web Search Agent</span>
-                  </div>
-                  {clean_markdown(content).replace(chr(10), '<br>')}
-                </div>
-                """, unsafe_allow_html=True)
-            else:
-                st.info("Agent output not available.")
-
-        # ── Download Section ─────────────────────────────────────────────────
-        st.markdown("---")
+    # ── Tab 2: Skill Gaps ─────────────────────────────────────────────
+    with tabs[1]:
         st.markdown("""
         <div class="section-header">
-          <h2>💾 Export Your Analysis</h2>
+          <h2>🔥 Skill Gap Analysis & Priority Ranking</h2>
         </div>
         """, unsafe_allow_html=True)
 
-        report_text = f"""
+        if gap_analysis.get("summary"):
+            st.markdown(f"""
+            <div class="info-box">📝 {escape(gap_analysis['summary'])}</div>
+            """, unsafe_allow_html=True)
+
+        g1, g2, g3 = st.columns(3)
+        gap_cards = [
+            (g1, "must_have",    "skill-pill-must",  "rgba(239,68,68,.1)",  "#991b1b",
+             "#fca5a5", "🔴 MUST HAVE",    "Critical — rejection risk without these"),
+            (g2, "good_to_have", "skill-pill-good",  "rgba(251,191,36,.08)", "#92400e",
+             "#fde68a", "🟡 GOOD TO HAVE", "Competitive advantage — learn after must-haves"),
+            (g3, "bonus",        "skill-pill-bonus", "rgba(56,189,248,.08)", "#0c4a6e",
+             "#7dd3fc", "🔵 BONUS",        "Differentiators — learn when ready"),
+        ]
+        for col, key, pill_cls, bg, border, title_color, title, subtitle in gap_cards:
+            items = gap_analysis.get(key, [])
+            pills = "".join(f'<span class="{pill_cls}">{escape(s)}</span>' for s in items)
+            with col:
+                # One markdown call per card so the pills render inside the box
+                st.markdown(f"""
+<div style="background:{bg};border:1px solid {border};border-radius:14px;padding:18px;">
+<div style="color:{title_color};font-weight:700;font-size:1rem;margin-bottom:12px;">{title} ({len(items)})</div>
+<div style="color:#6b7280;font-size:.78rem;margin-bottom:10px;">{subtitle}</div>
+<div>{pills or '<span style="color:#6b7280;font-size:.8rem;">None 🎉</span>'}</div>
+</div>
+""", unsafe_allow_html=True)
+
+        # JD Metadata
+        st.markdown("---")
+        st.markdown("#### 📋 Job Description Insights")
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Experience Required",
+                  jd_extracted.get("experience_required", "N/A"))
+        m2.metric("Education Required",
+                  jd_extracted.get("education_required", "N/A"))
+        m3.metric("Total JD Skills Found",
+                  str(len(jd_skills)))
+
+    # ── Tabs 3–6: Agent Outputs ────────────────────────────────────────
+    agent_tabs = [
+        (tabs[2], "resume_analysis",  "🕵️ Resume Analyzer Agent Report",   "🤖", "#a78bfa", "Resume Analyzer Agent"),
+        (tabs[3], "ats_improvements", "📋 ATS Improvement Checklist",       "⚡", "#60a5fa", "ATS Optimization Agent"),
+        (tabs[4], "learning_roadmap", "🗺️ Personalized Learning Roadmap",   "🧭", "#34d399", "Career Assistant Agent"),
+        (tabs[5], "resources",        "🌐 Learning Resources from the Web", "🔍", "#f59e0b", "Web Search Agent"),
+    ]
+    for tab, key, heading, icon, color, agent_name in agent_tabs:
+        with tab:
+            st.markdown(f"""
+            <div class="section-header">
+              <h2>{heading}</h2>
+            </div>
+            """, unsafe_allow_html=True)
+            content = agent_outputs.get(key, "")
+            if content:
+                with st.container(border=True):
+                    st.markdown(
+                        f'<div class="agent-title">{icon} '
+                        f'<span style="color:{color};">{agent_name}</span></div>',
+                        unsafe_allow_html=True
+                    )
+                    # Render the agent's markdown as markdown (headings, bullets, links)
+                    st.markdown(clean_markdown(content))
+            else:
+                st.info("Agent output not available.")
+
+    # ── Download Section ─────────────────────────────────────────────────
+    st.markdown("---")
+    st.markdown("""
+    <div class="section-header">
+      <h2>💾 Export Your Analysis</h2>
+    </div>
+    """, unsafe_allow_html=True)
+
+    report_text = f"""
 RESUMIFY — YOUR JOB MATE | ANALYSIS REPORT
 ==========================================
 Target Role     : {jd_extracted.get('job_title', 'N/A')}
@@ -812,21 +764,15 @@ RESOURCES
 ──────────────────────────────────────────
 {agent_outputs.get('resources', 'N/A')}
 """
-        st.download_button(
-            label="⬇️ Download Full Report (.txt)",
-            data=report_text,
-            file_name="resumify_analysis_report.txt",
-            mime="text/plain",
-            use_container_width=True
-        )
+    st.download_button(
+        label="⬇️ Download Full Report (.txt)",
+        data=report_text,
+        file_name="resumify_analysis_report.txt",
+        mime="text/plain",
+        width="stretch"
+    )
 
-    except Exception as e:
-        overall_progress.empty()
-        status_text.empty()
-        st.error(f"❌ Analysis failed: {str(e)}")
-        st.exception(e)
-
-else:
+elif not analyze_btn:
     # ── Welcome State ─────────────────────────────────────────────────────────
     st.markdown("""
     <div style="text-align:center;padding:50px 20px;color:#475569;">
