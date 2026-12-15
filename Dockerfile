@@ -12,9 +12,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN useradd -m -u 1000 app
 WORKDIR /home/app/resumify
 
-# CPU-only PyTorch keeps the image ~2 GB smaller than the default CUDA build
-RUN pip install --index-url https://download.pytorch.org/whl/cpu torch
-
+# requirements.txt pulls the CPU-only PyTorch build (no CUDA libraries)
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 

@@ -248,7 +248,7 @@ After analysis, Resumify shows results across 6 tabs:
 
 ## 📦 requirements.txt
 
-See [`requirements.txt`](requirements.txt). Key pins: `crewai>=1.14,<2`, `openai>=1.99` (needed by CrewAI 1.14), `ddgs` (successor to `duckduckgo-search`).
+See [`requirements.txt`](requirements.txt). Key pins: `crewai>=1.14,<2`, `openai>=1.99` (needed by CrewAI 1.14), `ddgs` (successor to `duckduckgo-search`). Its `--find-links` line installs the **CPU-only** PyTorch build, which avoids ~3 GB of unused NVIDIA CUDA libraries on Linux hosts such as Streamlit Cloud.
 
 ---
 
@@ -272,7 +272,7 @@ Resumify is a single **Streamlit** process. It needs ~1.5 GB RAM (PyTorch + the 
 
 ### Option B — Docker (Hugging Face Spaces, Render, Railway, Fly.io, any VM)
 
-The included `Dockerfile` uses CPU-only PyTorch and pre-downloads the embedding model.
+The included `Dockerfile` installs CPU-only PyTorch (via `requirements.txt`) and pre-downloads the embedding model.
 
 ```bash
 docker build -t resumify .
