@@ -1,4 +1,9 @@
 # Python 3.10 – 3.13 (CrewAI does not support 3.14 yet)
+
+# Use CPU-only PyTorch: the app never uses a GPU, and the default Linux build
+# pulls ~3 GB of NVIDIA CUDA libraries. This page lists only torch wheels, so
+# no other package is affected; pip and uv pick the "+cpu" build from it.
+--find-links https://download.pytorch.org/whl/cpu/torch/
 streamlit>=1.50.0
 crewai>=1.14.0,<2.0
 openai>=1.99.0          # CrewAI 1.14 needs types added in openai 1.99
