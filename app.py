@@ -2,7 +2,7 @@ import streamlit as st
 import os
 import time
 from html import escape
-from config.settings       import (OPENROUTER_API_KEY, ATS_WEIGHTS,
+from config.settings       import (get_api_key, ATS_WEIGHTS,
                                    SEMANTIC_THRESHOLD, MAX_UPLOAD_MB)
 from core.parser           import ResumeParser
 from core.preprocessor     import TextPreprocessor
@@ -357,9 +357,13 @@ if analyze_btn:
     if not jd_text_input.strip():
         st.error("⚠️ Please paste a job description.")
         st.stop()
-    if not OPENROUTER_API_KEY:
-        st.error("⚠️ OPENROUTER_API_KEY is not set. Add it to your .env file "
-                 "(local) or to the app's secrets (deployment).")
+    if not get_api_key():
+        st.error(
+            "⚠️ OPENROUTER_API_KEY is not set. Locally, add it to your .env file. "
+            "On Streamlit Cloud, open **Manage app → Settings → Secrets** and add:\n\n"
+            "`OPENROUTER_API_KEY = \"sk-or-...\"`\n\n"
+            "then click Save (and Reboot the app if this message persists)."
+        )
         st.stop()
     if resume_file.size > MAX_UPLOAD_MB * 1024 * 1024:
         st.error(f"⚠️ Resume file is too large (max {MAX_UPLOAD_MB} MB).")
