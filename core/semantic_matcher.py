@@ -1,3 +1,4 @@
+import re
 import numpy as np
 from sentence_transformers import SentenceTransformer
 from sklearn.metrics.pairwise import cosine_similarity
@@ -15,32 +16,41 @@ class SemanticMatcher:
 
     def __init__(self):
         if SemanticMatcher._model is None:
-            print("⏳ Loading semantic model (first run only)…")
+            print("Loading semantic model (first run only)...")
             SemanticMatcher._model = SentenceTransformer('all-MiniLM-L6-v2')
-            print("✅ Semantic model ready.")
+            print("Semantic model ready.")
         self.model = SemanticMatcher._model
 
     # ── Public API ───────────────────────────────────────────────────────────
-    def match(self, resume_text: str, jd_skills: list) -> dict:
+    def match(self, resume_text: str, jd_skills: list, threshold: float = None) -> dict:
         """
         For each skill extracted from the JD, check if the resume
         contains it (semantically). Returns a structured result dict.
         """
         if not jd_skills:
             return self._empty_result()
+        if threshold is None:
+            threshold = SEMANTIC_THRESHOLD
 
-        chunks            = self._chunk(resume_text)
+        # Compare skills against whole chunks AND individual lines: a one-word
+        # skill scores far higher against "Skills: SQL, Python" than against a
+        # 150-word chunk, so line-level units stop obvious mentions being missed.
+        chunks            = self._chunk(resume_text) + self._lines(resume_text)
         resume_embeddings = self.model.encode(chunks, show_progress_bar=False,
                                               batch_size=32)
+        skill_embeddings  = self.model.encode(jd_skills, show_progress_bar=False,
+                                              batch_size=32)
+        sim_matrix        = cosine_similarity(skill_embeddings, resume_embeddings)
         found, missing, scores = [], [], {}
 
-        for skill in jd_skills:
-            skill_emb = self.model.encode([skill], show_progress_bar=False)
-            sims      = cosine_similarity(skill_emb, resume_embeddings)[0]
-            best      = float(np.max(sims))
+        lower_resume = resume_text.lower()
+        for skill, sims in zip(jd_skills, sim_matrix):
+            best = float(np.max(sims))
+            if self._mentions(lower_resume, skill):
+                best = max(best, 1.0)   # explicitly written in the resume
             scores[skill] = round(best, 3)
 
-            if best >= SEMANTIC_THRESHOLD:
+            if best >= threshold:
                 found.append(skill)
             else:
                 missing.append(skill)
@@ -75,6 +85,18 @@ class SemanticMatcher:
             if words[i:i + size]
         ]
         return chunks or [text]
+
+    @staticmethod
+    def _lines(text: str) -> list:
+        return [l.strip() for l in re.split(r'[\n•;]', text) if len(l.split()) >= 1 and l.strip()]
+
+    @staticmethod
+    def _mentions(lower_text: str, skill: str) -> bool:
+        """Literal, word-bounded, case-insensitive mention (e.g. 'C++', 'Node.js')."""
+        s = skill.lower().strip()
+        if len(s) < 2:
+            return False
+        return re.search(r'(?<![\w])' + re.escape(s) + r'(?![\w])', lower_text) is not None
 
     def _empty_result(self) -> dict:
         return {

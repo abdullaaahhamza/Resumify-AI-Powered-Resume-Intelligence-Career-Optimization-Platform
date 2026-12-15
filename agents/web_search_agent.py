@@ -1,9 +1,17 @@
+import re
 from crewai import Agent
 from crewai.tools import BaseTool
 from agents.llm_config import get_llm
-from duckduckgo_search import DDGS
+try:
+    from ddgs import DDGS                 # current package name
+except ImportError:                       # older installs
+    from duckduckgo_search import DDGS
 from pydantic import BaseModel, Field
 from typing import Type
+
+
+SEARCH_BACKENDS = ["yahoo", "duckduckgo", "bing", "auto"]
+AD_URL = re.compile(r"(bing\.com/aclick|duckduckgo\.com/y\.js|googleadservices|doubleclick\.net)", re.I)
 
 
 class DDGSearchInput(BaseModel):
@@ -19,19 +27,28 @@ class DuckDuckGoSearchTool(BaseTool):
     args_schema: Type[BaseModel] = DDGSearchInput
 
     def _run(self, query: str) -> str:
-        try:
-            with DDGS() as ddgs:
-                results = list(ddgs.text(query, max_results=4))
-            if not results:
-                return f"No results found for: {query}"
+        errors = []
+        # Backends that return direct URLs first; "auto" (may return redirect links) last.
+        for backend in SEARCH_BACKENDS:
+            try:
+                with DDGS() as ddgs:
+                    results = list(ddgs.text(query, max_results=10, backend=backend))
+            except Exception as e:
+                errors.append(f"{backend}: {e}")
+                continue
             lines = []
             for r in results:
-                title = r.get("title", "No title")
-                href  = r.get("href",  "No URL")
+                href  = (r.get("href") or "").strip()
+                title = (r.get("title") or "No title").strip()
+                # Skip relative/redirect links and ad-click URLs
+                if not re.match(r"^https?://", href) or AD_URL.search(href):
+                    continue
                 lines.append(f"• {title} — {href}")
-            return "\n".join(lines)
-        except Exception as e:
-            return f"Search error: {str(e)}"
+                if len(lines) == 4:
+                    break
+            if lines:
+                return "\n".join(lines)
+        return f"No results found for: {query}" + (f" ({'; '.join(errors)[:200]})" if errors else "")
 
 
 def create_web_search_agent() -> Agent:

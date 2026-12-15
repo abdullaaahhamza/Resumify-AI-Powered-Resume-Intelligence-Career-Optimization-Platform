@@ -1,7 +1,5 @@
 import json
-import re
-import requests
-from config.settings import OPENROUTER_API_KEY, OPENROUTER_BASE_URL, MODEL_NAME
+from core.llm_client import call_openrouter, parse_json_object, as_str_list
 
 
 class GapAnalyzer:
@@ -10,39 +8,10 @@ class GapAnalyzer:
     using LLM context — no predefined rules.
     """
 
-    def __init__(self):
-        raw = MODEL_NAME
-        if raw.startswith("openrouter/"):
-            raw = raw[len("openrouter/"):]
-        self.model   = raw
-        self.api_key = OPENROUTER_API_KEY
-        self.base_url = OPENROUTER_BASE_URL
+    CATEGORIES = ["must_have", "good_to_have", "bonus"]
 
-    def _call_llm(self, system_prompt: str, user_prompt: str, max_tokens: int = 1200) -> str:
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://resumify.app",
-            "X-Title": "Resumify - Your Job Mate"
-        }
-        payload = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user",   "content": user_prompt}
-            ],
-            "max_tokens": max_tokens,
-            "temperature": 0.2
-        }
-        resp = requests.post(
-            f"{self.base_url}/chat/completions",
-            headers=headers,
-            json=payload,
-            timeout=60
-        )
-        if resp.status_code != 200:
-            raise RuntimeError(f"OpenRouter API error {resp.status_code}: {resp.text[:300]}")
-        return resp.json()["choices"][0]["message"]["content"].strip()
+    def _call_llm(self, system_prompt: str, user_prompt: str, max_tokens: int = 3000) -> str:
+        return call_openrouter(system_prompt, user_prompt, max_tokens=max_tokens, temperature=0.2)
 
     def analyze(self, missing_skills: list, jd_extracted: dict, resume_text: str) -> dict:
         if not missing_skills:
@@ -89,35 +58,39 @@ Return ONLY this JSON (no markdown, no extra text):
 }}"""
 
         try:
-            raw = self._call_llm(system_prompt, user_prompt)
-            raw = re.sub(r'^```json\s*', '', raw, flags=re.MULTILINE)
-            raw = re.sub(r'^```\s*',     '', raw, flags=re.MULTILINE)
-            raw = re.sub(r'\s*```$',     '', raw, flags=re.MULTILINE)
-            raw = raw.strip()
-
-            if not raw.startswith('{'):
-                match = re.search(r'\{.*\}', raw, re.DOTALL)
-                if match:
-                    raw = match.group(0)
-
-            result = json.loads(raw)
-
-            # Validate all keys exist
-            for key in ["must_have", "good_to_have", "bonus", "summary"]:
-                if key not in result:
-                    result[key] = [] if key != "summary" else ""
-
-            return result
-
+            result = parse_json_object(self._call_llm(system_prompt, user_prompt))
+            return self._reconcile(result, missing_skills)
         except Exception:
-            # Safe fallback: classify using JD must-have list
-            jd_must = {s.lower() for s in must_in_jd}
-            must  = [s for s in missing_skills if s.lower() in jd_must]
-            rest  = [s for s in missing_skills if s.lower() not in jd_must]
-            mid   = max(1, len(rest) // 2)
-            return {
-                "must_have":    must or missing_skills[:max(1, len(missing_skills)//3)],
-                "good_to_have": rest[:mid],
-                "bonus":        rest[mid:],
-                "summary":      f"You are missing {len(missing_skills)} skills needed for {job_title}."
-            }
+            return self._fallback(missing_skills, must_in_jd, job_title)
+
+    def _reconcile(self, result: dict, missing_skills: list) -> dict:
+        """Keep only real missing skills, each in exactly one bucket; re-add any the LLM dropped."""
+        canonical = {s.lower().strip(): s for s in missing_skills}
+        seen, out = set(), {}
+        for cat in self.CATEGORIES:
+            out[cat] = []
+            for s in as_str_list(result.get(cat, [])):
+                key = s.lower().strip()
+                if key in canonical and key not in seen:
+                    seen.add(key)
+                    out[cat].append(canonical[key])
+        dropped = [s for k, s in canonical.items() if k not in seen]
+        out["good_to_have"].extend(dropped)
+        summary = result.get("summary")
+        out["summary"] = summary.strip() if isinstance(summary, str) else ""
+        return out
+
+    def _fallback(self, missing_skills: list, must_in_jd: list, job_title: str) -> dict:
+        """Classify using the JD's own must-have list when the LLM call fails."""
+        jd_must = {s.lower() for s in as_str_list(must_in_jd)}
+        must = [s for s in missing_skills if s.lower() in jd_must]
+        if not must:
+            must = missing_skills[:max(1, len(missing_skills) // 3)]
+        rest = [s for s in missing_skills if s not in must]
+        mid  = (len(rest) + 1) // 2
+        return {
+            "must_have":    must,
+            "good_to_have": rest[:mid],
+            "bonus":        rest[mid:],
+            "summary":      f"You are missing {len(missing_skills)} skills needed for {job_title}."
+        }
