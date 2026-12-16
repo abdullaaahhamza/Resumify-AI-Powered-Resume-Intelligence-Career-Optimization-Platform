@@ -143,7 +143,7 @@ Copy `.env.example` to `.env` and fill it in:
 
 ```env
 OPENROUTER_API_KEY=your_openrouter_api_key_here
-MODEL_NAME=openrouter/meta/muse-ember-1.1:free
+MODEL_NAME=openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
 ```
 
 `MODEL_NAME` may be written with or without the `openrouter/` prefix.
@@ -169,7 +169,7 @@ Visit [openrouter.ai/models](https://openrouter.ai/models) and filter by **Free*
 | `openrouter/free` | Free | ⭐⭐⭐ | Auto-selects — most reliable uptime |
 | `google/gemini-flash-1.5` | Paid (cheap) | ⭐⭐⭐⭐⭐ | Best quality, ~$0.001 per analysis |
 
-> **Note:** Free model availability changes frequently — check [openrouter.ai/models](https://openrouter.ai/models) for current ids. If you see a `404` error, switch to `openrouter/free`, which auto-routes to whatever is available.
+> **Note:** Free models can be withdrawn without notice (e.g. `meta/muse-ember-1.1:free` in Dec 2026). Free model availability changes frequently — check [openrouter.ai/models](https://openrouter.ai/models) for current ids. If you see a `404` error, switch to `openrouter/free`, which auto-routes to whatever is available.
 
 ---
 
@@ -265,7 +265,7 @@ Resumify is a single **Streamlit** process. It needs ~1.5 GB RAM (PyTorch + the 
 3. **Advanced settings** → Python **3.12**, and paste your secrets in TOML:
    ```toml
    OPENROUTER_API_KEY = "sk-or-..."
-   MODEL_NAME = "openrouter/meta/muse-ember-1.1:free"
+   MODEL_NAME = "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
    ```
    Root-level secrets are exposed as environment variables, so no code changes are needed.
 4. Deploy. The first build takes ~10 minutes (PyTorch).
