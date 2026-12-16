@@ -258,6 +258,8 @@ Resumify is a single **Streamlit** process. It needs ~1.5 GB RAM (PyTorch + the 
 
 **Secrets to configure on any platform:** `OPENROUTER_API_KEY` (required), `MODEL_NAME` (optional), `APP_URL` (optional). Never commit `.env` — it is in `.gitignore`.
 
+> **Not Vercel:** Vercel runs short-lived serverless functions and cannot host a long-running Streamlit server with PyTorch. `vercel.json` turns off Vercel's automatic Git deployments so a connected Vercel project doesn't report failed builds.
+
 ### Option A — Streamlit Community Cloud (free, easiest)
 
 1. Push the project to a GitHub repository (`.gitignore` already excludes `.env`, `venv/`, `uploads/`).
