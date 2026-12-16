@@ -5,7 +5,7 @@ load_dotenv()
 
 # ── API Configuration ────────────────────────────────────────────────────────
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_MODEL_NAME  = "openrouter/meta/muse-ember-1.1:free"
+DEFAULT_MODEL_NAME  = "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
 
 
 def _find_secret(node, name: str) -> str:
